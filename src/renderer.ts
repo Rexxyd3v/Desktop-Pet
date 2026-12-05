@@ -13,7 +13,6 @@ type HomeSnapshot = { pet: Snapshot | null; playing: boolean; names: Partial<Rec
 type AskTurn = { role: 'user' | 'assistant'; content: string };
 type AskFile = { name: string; folder: string; modified: number; canOpen: boolean };
 type AiSettingsView = import('./cloud-ai').AiSettingsView;
-type CloudProvider = import('./cloud-ai').CloudProvider;
 type EditPreview = { id: string; path: string; sourcePath?: string; before: string; after: string; test: boolean };
 type AskReply = { message: string; mood?: string; files?: AskFile[]; proposal?: EditPreview; run?: import('./cloud-ai').AiRun };
 
@@ -1045,43 +1044,36 @@ document.querySelector('#setup-notifications')!.addEventListener('click', async 
 const askForm = document.querySelector<HTMLFormElement>('#ask-form')!;
 const askEngine = document.querySelector<HTMLElement>('#ask-engine')!;
 const aiForm = document.querySelector<HTMLFormElement>('#ai-settings')!;
-const aiEnabled = document.querySelector<HTMLInputElement>('#ai-enabled')!;
-const aiProvider = document.querySelector<HTMLSelectElement>('#ai-provider')!;
 const aiModel = document.querySelector<HTMLInputElement>('#ai-model')!;
 const aiKey = document.querySelector<HTMLInputElement>('#ai-key')!;
 const aiResult = document.querySelector<HTMLElement>('#ai-result')!;
 const aiRemove = document.querySelector<HTMLButtonElement>('#ai-remove')!;
-const providerNames = { gemini: 'Gemini', openai: 'OpenAI', anthropic: 'Anthropic' };
-let aiSettings: AiSettingsView | undefined;
 
 function showAiSettings(settings: AiSettingsView) {
-  aiSettings = settings;
-  aiEnabled.checked = settings.enabled;
-  aiProvider.value = settings.provider;
   aiModel.value = settings.model;
   aiKey.value = '';
-  aiKey.placeholder = settings.hasKey ? 'Key saved on this PC' : 'Enter your provider key';
+  aiKey.placeholder = settings.hasKey ? 'Key saved on this PC' : 'Enter your Gemini API key';
   aiRemove.hidden = !settings.hasKey;
-  askEngine.textContent = settings.enabled ? 'HYBRID · ' + providerNames[settings.provider] : 'LOCAL · QWEN3';
+  askEngine.textContent = settings.hasKey ? 'GEMINI' : 'GEMINI · NO KEY';
 }
 
 function aiFormValues() {
-  return { enabled: aiEnabled.checked, provider: aiProvider.value, model: aiModel.value.trim(), key: aiKey.value };
+  return { model: aiModel.value.trim(), key: aiKey.value };
 }
 
 async function updateAiSettings(action: 'save' | 'test' | 'remove') {
   if (!aiForm.reportValidity()) return;
   const values = aiFormValues();
-  const controls = [...aiForm.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input, button, select')];
+  const controls = [...aiForm.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')];
   controls.forEach(control => { control.disabled = true; });
-  aiResult.textContent = action === 'test' ? 'Testing provider…' : 'Saving…';
+  aiResult.textContent = action === 'test' ? 'Testing Gemini…' : 'Saving…';
   try {
     if (action === 'test') aiResult.textContent = await api.testAiSettings(values);
     else {
       const settings = await api.saveAiSettings(values, action === 'remove');
       showAiSettings(settings);
-      aiResult.textContent = action === 'remove' ? 'Key removed. Using local Qwen.' :
-        values.enabled && !settings.hasKey ? 'Enter a key to enable hybrid AI. Using local Qwen.' : 'AI settings saved.';
+      aiResult.textContent = action === 'remove' ? 'Gemini API key removed.' :
+        !settings.hasKey ? 'Enter a Gemini API key to use Ask Pet.' : 'AI settings saved.';
     }
   } catch {
     aiResult.textContent = 'Could not save AI settings. Check the model ID and Windows credential storage.';
@@ -1091,14 +1083,6 @@ async function updateAiSettings(action: 'save' | 'test' | 'remove') {
 }
 
 void api.aiSettings().then(showAiSettings).catch(() => { aiResult.textContent = 'Could not load AI settings.'; });
-aiProvider.addEventListener('change', () => {
-  const provider = aiProvider.value as CloudProvider;
-  aiModel.value = (provider === aiSettings?.provider ? aiSettings.model : aiSettings?.defaults[provider]) ?? '';
-  aiKey.value = '';
-  const saved = provider === aiSettings?.provider && aiSettings.hasKey;
-  aiKey.placeholder = saved ? 'Key saved on this PC' : 'Enter your provider key';
-  aiRemove.hidden = !saved;
-});
 aiForm.addEventListener('submit', event => { event.preventDefault(); void updateAiSettings('save'); });
 document.querySelector('#ai-test')!.addEventListener('click', () => { void updateAiSettings('test'); });
 aiRemove.addEventListener('click', () => { void updateAiSettings('remove'); });
@@ -1253,14 +1237,12 @@ askForm.addEventListener('submit', async event => {
   askProposal.replaceChildren();
   askInput.value = '';
   addAskTurn('user', question);
-  askStatus.textContent = 'Thinking on this PC…';
+  askStatus.textContent = 'Thinking…';
   try {
     const reply = await api.askPet(askTurns, askScope.value);
     if (reply.run) {
-      const { engine, fallback } = reply.run;
-      askEngine.textContent = fallback ? providerNames[fallback] + ' → Qwen' :
-        engine === 'qwen' ? 'LOCAL · QWEN3' : engine === 'windows' ? 'LOCAL TOOL' : providerNames[engine];
-      askEngine.title = fallback ? 'Cloud provider unavailable. Retried this request with local Qwen.' : '';
+      askEngine.textContent = reply.run.engine === 'windows' ? 'LOCAL TOOL' : 'GEMINI';
+      askEngine.title = '';
     }
     askDraft.remove();
     askStatus.textContent = '';

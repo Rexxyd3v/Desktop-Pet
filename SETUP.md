@@ -1,6 +1,6 @@
 # Pet Pocket setup for Windows
 
-Pet Pocket runs through Electron and uses Ollama with Qwen for local AI in **Ask**. The optional Pet Pocket Notifications companion reads Windows alerts after you grant it access.
+Pet Pocket runs through Electron and uses your Gemini API key for AI in **Ask**. The optional Pet Pocket Notifications companion reads Windows alerts after you grant it access.
 
 ## 1. Run the desktop pet
 
@@ -25,31 +25,19 @@ Run this from the folder that contains `package.json`.
 npm start
 ```
 
-`npm start` runs `npm ci` when the dependencies are missing or the lockfile changed, builds the app, and sets up [local AI with Qwen](#local-ai-with-qwen). The first run needs internet access for npm, Electron, and the model download. Keep `package.json` and `package-lock.json` together in Git.
+`npm start` runs `npm ci` when the dependencies are missing or the lockfile changed, builds the app, and launches Electron. The first run needs internet access for npm and Electron. Keep `package.json` and `package-lock.json` together in Git.
 
 After `git pull`, quit the running pet from its Windows tray icon and run `npm start` again. The tray icon may be in the overflow menu.
 
 Use `npm run build` to check TypeScript without launching the app. The checked-in PNGs are ready to use. If you edit the sprite generator, run `python art/draw_sprites.py` from the repository root to rebuild the sheets.
 
-## Local AI with Qwen
+## Ask Pet with Gemini
 
-On startup, Pet Pocket checks the Ollama server at `127.0.0.1:11434` for `qwen3:4b-instruct`. If needed, it installs Ollama for the current Windows account using WinGet, starts the local server, and downloads the model. The first model download is about 2.5 GB and shows progress in the terminal. A model that is already installed is reused. [Ollama for Windows](https://docs.ollama.com/windows) · [Qwen model](https://ollama.com/library/qwen3:4b-instruct)
+Open **Settings → Ask Pet AI (Gemini)** and enter your Gemini API key. The model ID defaults to `gemini-3.8-flash` and can be edited. Use **Test connection**, then select **Save AI settings**. The key is encrypted for your Windows account and can be removed from the same panel.
 
-If WinGet is unavailable or setup fails, the pet still opens. Install Ollama manually if needed, then retry the AI setup with the command below. Use `npm start -- --skip-ai` to start the pet without running AI setup. [Ollama Windows installer](https://ollama.com/download/windows)
+Choose a pet and open **Ask**. Gemini handles chat, file generation, file analysis, and code edits. Pet Pocket keeps its file searches and desktop actions local. Created files go to **Documents → Pet Pocket** by default. Specify **Downloads** in your request to save there. A request to create a named source file without describing its contents makes an empty file immediately. File search uses the selected Windows folders, and you can open a result in Explorer or the desktop version of VS Code. Chat history stays in the running app session.
 
-```powershell
-npm run setup:ai
-```
-
-Choose a pet and open **Ask**. Qwen handles chat and tool requests locally. Created files go to **Documents → Pet Pocket** by default. Specify **Downloads** in your request to save there. A request to create a named source file without describing its contents makes an empty file immediately. File search uses the selected Windows folders, and you can open a result in Explorer or the desktop version of VS Code. Chat history stays in the running app session.
-
-### Optional cloud provider
-
-Open **Settings → Ask Pet AI**, select Gemini, OpenAI, or Anthropic, and enter your API key. The model ID defaults to one for that provider and can be edited. Use **Test connection**, then turn on **Use hybrid AI** and select **Save AI settings**. The key is encrypted for your Windows account and can be removed from the same panel.
-
-Hybrid mode sends the current chat or generation prompt to the selected provider. Pet Pocket keeps its file searches and desktop actions local. If the provider rejects the request, times out, or returns an unusable response, Ask Pet retries with local Qwen. The Ask badge shows when it falls back. Turn off hybrid AI to use Qwen directly.
-
-Ask Pet can create Excel workbooks from a prompt. To edit a file Ask Pet just created, found, or opened, ask it what to change in that file. You can also name a file and its folder. For a project edit, give the relative filename and select the project folder when prompted. Edits support one UTF-8 text or source file up to 8 KB. Hybrid mode asks before sending file contents to a provider. Review the proposed contents, then click **Apply to file** or say **apply the edit** to update the original file. If you request tests, approval also runs the project's `npm test` script. You can request an Excel test report in the same prompt.
+Ask Pet can create Excel workbooks from a prompt. To edit a file Ask Pet just created, found, or opened, ask it what to change in that file. You can also name a file and its folder. For a project edit, give the relative filename and select the project folder when prompted. Edits support one UTF-8 text or source file up to 32 KB. Ask Pet asks before sending file contents to Gemini. Review the proposed contents, then click **Apply to file** or say **apply the edit** to update the original file. If you request tests, approval also runs the project's `npm test` script. You can request an Excel test report in the same prompt.
 
 ## Live notifications from a clone
 

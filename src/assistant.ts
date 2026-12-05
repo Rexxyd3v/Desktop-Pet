@@ -3,11 +3,8 @@ import { basename, extname, join } from 'node:path';
 import { chatCloud, type AiRun, type CloudConfig, type ModelMessage, type ModelTool } from './cloud-ai';
 import { projectEdit, type FileScope, type ProjectEdit } from './project-ai';
 import { isWindowsFilename } from './file-rename';
-import { conversationHistory, localOnlyRequest, needsConversationContext, needsPrivateContext, sharedAssistantRules } from './ai-context';
+import { conversationHistory, needsConversationContext, sharedAssistantRules } from './ai-context';
 import { fileOperation, type FileOperation } from './file-agent';
-
-export const model: string = require('../package.json').config.ollama_model;
-const localChat = 'http://127.0.0.1:11434/api/chat';
 
 export type Turn = { role: 'user' | 'assistant'; content: string };
 export type PetContext = { name: string; food: number; energy: number; bond: number; asleep: boolean };
@@ -381,46 +378,7 @@ function quickIntent(text: string, petName: string): Intent | undefined {
   return undefined;
 }
 
-type OllamaMessage = ModelMessage;
-
-async function readModelReply(response: Response, onDraft?: (text: string) => void): Promise<OllamaMessage> {
-  if (!onDraft || !response.body) {
-    const data = await response.json() as { message?: OllamaMessage; error?: string; done_reason?: string };
-    if (data.error || data.done_reason === 'length' || !data.message) throw new Error('Incomplete local response.');
-    return data.message ?? {};
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let pending = '';
-  let content = '';
-  const toolCalls: NonNullable<OllamaMessage['tool_calls']> = [];
-  let complete = false;
-  const readLine = (line: string) => {
-    if (!line.trim()) return;
-    const chunk = JSON.parse(line) as { message?: OllamaMessage; error?: string; done?: boolean; done_reason?: string };
-    if (chunk.error || chunk.done_reason === 'length') throw new Error('Incomplete local response.');
-    if (chunk.done) complete = true;
-    content += chunk.message?.content ?? '';
-    if (chunk.message?.tool_calls) toolCalls.push(...chunk.message.tool_calls);
-    if (toolCalls.length) onDraft('');
-    else if (content.length >= 44) onDraft(cleanReply(content));
-  };
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      const lines = pending.split('\n');
-      pending = lines.pop() ?? '';
-      for (const line of lines) readLine(line);
-    }
-    readLine(pending + decoder.decode());
-    if (!complete) throw new Error('Incomplete local stream.');
-    return { content, tool_calls: toolCalls };
-  } finally { reader.releaseLock(); }
-}
-
-export async function interpret(turns: Turn[], pet: PetContext, scope: string, onDraft?: (text: string) => void, spotify?: SpotifyContext,
+export async function interpret(turns: Turn[], pet: PetContext, scope: string, _onDraft?: (text: string) => void, spotify?: SpotifyContext,
   ai?: { cloud?: CloudConfig; onRun?: (run: AiRun) => void; hasFileContext?: boolean }): Promise<Intent> {
   const latest = turns.at(-1)?.content ?? '';
   const command = commandText(latest);
@@ -488,68 +446,32 @@ export async function interpret(turns: Turn[], pet: PetContext, scope: string, o
   if (tool === 'create_file' && previousAnswer && previousAnswer.length > 10_000 && needsConversationContext(command)) {
     return { type: 'reply', message: 'That previous answer is too large for a complete model conversion. Save it directly as a .txt or .md file, or give me a smaller section to convert.' };
   }
+  if (!ai?.cloud) {
+    return { type: 'reply', message: 'Add your Gemini API key in Settings → Ask Pet AI to chat with Ask Pet.' };
+  }
   const activeTools = tool ? tools.filter(entry => entry.function.name === tool) : [];
   const system = assistantRules(pet, fileSearch?.folder ?? scope, tool, filename);
   const allowEmpty = /\b(?:empty|blank)\b/i.test(command);
-  const needsLocalContext = turns.some(turn => turn.role === 'user' && localOnlyRequest(turn.content)) ||
-    needsPrivateContext(command) || needsConversationContext(command);
   const desktopCommand = /^(?:open|launch|start|buksan|close|exit|quit|shut|focus|minimize|maximize|restore)\b/i.test(command);
-  let fallback: CloudConfig['provider'] | undefined;
-  if (ai?.cloud && (!tool || tool === 'create_file') && !needsLocalContext && !desktopCommand) {
-    try {
-      const result = await chatCloud(ai.cloud, assistantRules(undefined, scope, tool, filename), prompt, activeTools, tool ? 4096 : 1200);
-      if ((result.tool_calls?.length ?? 0) > 1) throw new Error('Ambiguous provider actions.');
-      const call = result.tool_calls?.[0]?.function;
-      if (tool === 'create_file') {
-        const file = call?.name === tool && validateGeneratedFile(filename ?? call.arguments?.name, call.arguments?.content, allowEmpty);
-        if (!file) throw new Error('Invalid generated file.');
-        ai.onRun?.({ engine: ai.cloud.provider });
-        return { type: 'create-file', file, ...creation };
-      }
-      const reply = cleanReply(result.content);
-      if (call || !reply) throw new Error('Invalid chat response.');
-      ai.onRun?.({ engine: ai.cloud.provider });
-      return { type: 'reply', message: reply };
-    } catch {
-      fallback = ai.cloud.provider;
-    }
-  }
-  ai?.onRun?.({ engine: 'qwen', ...(fallback ? { fallback } : {}) });
-  const draft = tool ? undefined : onDraft;
-  const history = conversationHistory(turns);
-  const signal = AbortSignal.timeout(tool === 'create_file' ? 180_000 : 90_000);
-  let message: OllamaMessage;
+  ai.onRun?.({ engine: 'gemini' });
+  let message: ModelMessage;
   try {
-    const response = await fetch(localChat, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        model, stream: Boolean(draft), think: false, keep_alive: '15m',
-        ...(tool ? { tools: activeTools } : {}),
-        options: { num_ctx: 8192, num_predict: tool === 'create_file' ? 4096 : tool ? 256 : 1200, temperature: tool ? 0 : .25 },
-        messages: [{
-          role: 'system',
-          content: system,
-        }, ...history, { role: 'user', content: prompt }],
-      }),
-    });
-    if (!response.ok) return {
-      type: 'reply',
-      message: response.status === 404
-        ? 'The local model is missing. Run npm run setup:ai and try again.'
-        : 'Ollama could not answer this request. Try again in a moment.',
-    };
-    message = await readModelReply(response, draft);
+    message = await chatCloud(
+      ai.cloud,
+      system,
+      prompt,
+      activeTools,
+      tool === 'create_file' ? 4096 : tool ? 256 : 1200,
+      conversationHistory(turns),
+      tool ? 0 : 0.25,
+    );
   } catch (error) {
-    draft?.('');
-    if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
       return { type: 'reply', message: tool === 'create_file'
-        ? 'The local model timed out while writing the contents. No file was saved.'
-        : 'The local model took too long. Try a shorter request.' };
+        ? 'Gemini timed out while writing the contents. No file was saved.'
+        : 'Gemini took too long to respond. Try a shorter request.' };
     }
-    return { type: 'reply', message: 'Ollama could not return a complete answer. No action was run. Check that Ollama is running and try again.' };
+    return { type: 'reply', message: 'Gemini could not answer this request. Check your API key, model, and quota.' };
   }
   if ((message.tool_calls?.length ?? 0) > 1) return { type: 'reply', message: 'The model proposed multiple actions. No action was run. Please request one action at a time.' };
   const call = message.tool_calls?.[0]?.function;
@@ -557,7 +479,7 @@ export async function interpret(turns: Turn[], pet: PetContext, scope: string, o
   const args = call?.arguments;
   if (call?.name === 'create_file') {
     const file = validateGeneratedFile(filename ?? args?.name, args?.content, allowEmpty);
-    return file ? { type: 'create-file', file, ...creation } : { type: 'reply', message: 'Qwen didn’t return valid file contents. No file was saved.' };
+    return file ? { type: 'create-file', file, ...creation } : { type: 'reply', message: 'Gemini didn’t return valid file contents. No file was saved.' };
   }
   if (call?.name === 'find_files' && args) {
     const name = typeof args.name === 'string' ? args.name.trim().slice(0, 120) : '';

@@ -77,19 +77,19 @@ test('file snapshots deny directories and links and detect changed or missing fi
   await assert.rejects(checkFileSnapshot(snapshot));
 });
 
-test('file analysis sends a grounded snapshot to local Qwen without action tools', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ message: {
+test('file analysis sends a grounded snapshot to Gemini without action tools', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: {
     content: '<think>Hidden reasoning</think>The function returns 1.',
-  } }));
+  } }] }));
   const source = { root: 'project', path: 'project/main.ts', original: 'function value() { return 1; }' };
   const turns = [{ role: 'user', content: 'Tell me what the function does' }, { role: 'user', content: 'Explain that file' }];
-  assert.equal(await analyzeFile(source, 'Explain that file', 'fixture-qwen', turns), 'The function returns 1.');
+  const cloud = { model: 'gemini-3.8-flash', key: 'fixture-key' };
+  assert.equal(await analyzeFile(source, 'Explain that file', cloud, turns), 'The function returns 1.');
   const [url, options] = fetch.mock.calls[0].arguments;
-  assert.equal(url, 'http://127.0.0.1:11434/api/chat');
+  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
   const body = JSON.parse(options.body);
-  assert.equal(body.model, 'fixture-qwen');
+  assert.equal(body.model, 'gemini-3.8-flash');
   assert.equal(body.tools, undefined);
-  assert.equal(body.stream, false);
   assert.deepEqual(JSON.parse(body.messages.at(-1).content), {
     request: 'Explain that file', filename: source.path, source: source.original,
   });
@@ -99,15 +99,16 @@ test('file analysis sends a grounded snapshot to local Qwen without action tools
 
 test('invalid, truncated, tool-bearing and failed analysis cannot be treated as an answer', async t => {
   let payload;
+  const cloud = { model: 'gemini-3.8-flash', key: 'fixture-key' };
   t.mock.method(globalThis, 'fetch', async () => payload instanceof Response ? payload : Response.json(payload));
   for (payload of [
-    { done_reason: 'length', message: { content: 'Cut off answer' } },
-    { error: 'model failed', message: { content: 'Partial' } },
-    { message: { content: 'Deleted it', tool_calls: [{ function: { name: 'delete_file' } }] } },
-    { message: { content: '<think>internal only</think>' } },
-    { message: { content: 'x'.repeat(12_001) } },
-    { message: { content: { unexpected: true } } },
+    { choices: [{ finish_reason: 'length', message: { content: 'Cut off answer' } }] },
+    { choices: [{ finish_reason: 'content_filter', message: { content: 'Filtered' } }] },
+    { choices: [{ message: { content: 'Deleted it', tool_calls: [{ function: { name: 'delete_file' } }] } }] },
+    { choices: [{ message: { content: '<think>internal only</think>' } }] },
+    { choices: [{ message: { content: 'x'.repeat(12_001) } }] },
+    { choices: [{ message: { content: { unexpected: true } } }] },
     {},
     new Response('', { status: 503 }),
-  ]) await assert.rejects(analyzeFile({ root: '.', path: 'notes.txt', original: 'Data' }, 'Explain it', 'qwen', []));
+  ]) await assert.rejects(analyzeFile({ root: '.', path: 'notes.txt', original: 'Data' }, 'Explain it', cloud, []));
 });

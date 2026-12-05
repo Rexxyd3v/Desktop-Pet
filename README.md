@@ -20,23 +20,21 @@ npm start
 - Left-click the Anino tray icon to toggle **Quiet Mode**. Right-click it to quit. Windows may tuck the icon under the tray overflow arrow.
 - Progress saves locally. Time away counts for at most six hours of stat decay per return.
 
-On first run, `npm start` installs the locked npm dependencies and sets up Ollama and Qwen for Ask Pet. The model download is about 2.5 GB. Later starts reuse the installed model and can run offline. See the [setup guide](SETUP.md#local-ai-with-qwen) for details.
+On first run, `npm start` installs the locked npm dependencies and builds the app. Add your Gemini API key in **Settings → Ask Pet AI** to use Ask Pet. See the [setup guide](SETUP.md#ask-pet-with-gemini) for details.
 
 ## Ask Pet
 
-Use **Ask** to chat with Qwen, create and find local files, read and review text/code, open files, propose edits, rename files, and move files to the Recycle Bin. It also controls supported desktop apps.
+Use **Ask** to chat with Gemini, create and find local files, read and review text/code, open files, propose edits, rename files, and move files to the Recycle Bin. It also controls supported desktop apps.
 
 File workflows use a verified target and real file contents. Try `Read notes.txt in Documents`, `Review app.ts for bugs`, `Read notes.txt and summarize it`, or `Open "weekly report.txt" in Downloads`. A single result or a file selected using its result card becomes the target for `Read it`, `What does it do?`, `Change that file ...`, and `Delete it`. Duplicate names require a folder or explicit selection; an unknown filename never falls back to a different selected file. Text and code open in VS Code. Supported documents and media open through Windows. Delete moves one regular file to the Recycle Bin and reports success only after Windows finishes.
 
-Reads and reviews support the same UTF-8 text/source formats as editing, up to 32 KB, and stay on local Qwen. Binary formats such as PDF, Office documents, and images can be opened but are not parsed by this workflow. Named files are resolved from recent results or directly in Desktop, Documents (including Pet Pocket), and Downloads; use Find first for nested files. English, Filipino, and Taglish commands such as `Basahin notes.txt sa Documents` are supported.
+Reads and reviews support the same UTF-8 text/source formats as editing, up to 32 KB, using your configured Gemini API key. Binary formats such as PDF, Office documents, and images can be opened but are not parsed by this workflow. Named files are resolved from recent results or directly in Desktop, Documents (including Pet Pocket), and Downloads; use Find first for nested files. English, Filipino, and Taglish commands such as `Basahin notes.txt sa Documents` are supported.
 
 Coding edits prefer exact text patches for small changes, preserving unrelated code and line endings. The app validates each patch, previews the complete result, and rejects stale source before applying. `Fix app.ts and run tests` offers a project-folder picker and runs its existing npm test script after applying the reviewed edit. This workflow handles one file at a time; it does not automatically execute generated programs or infer test success from model output.
 
 `Change the extension to .c` or `Rename it to .c` changes a selected file's extension while keeping its contents. To translate the implementation, use `Convert script.py to C`, `Rewrite it in C`, or `Use C instead of Python`. Conversion previews the new `.c` filename and code, saves it alongside the original after Apply, and selects the converted file for later reads or edits. Existing destination files are never overwritten.
 
-Hybrid AI uses the configured cloud provider for standalone questions and file generation. Context-dependent follow-ups (for example, “make it shorter”, “translate that”, or “save the previous answer”) run on Qwen with the recent conversation, including cloud answers. Both engines use the same language, reference-resolution, and action rules. Earlier local messages and pet stats are not automatically uploaded. An instruction such as “use local only” applies while it remains in the retained conversation (up to seven turns), including project-edit requests.
-
-This is application-managed routing and handoff, not a direct conversation between models. Only validated tool proposals reach Windows; ambiguous multiple actions and truncated output are rejected. Invalid cloud output falls back to Qwen. Conversation memory is bounded, so an older reference may need to be supplied again.
+Ask Pet sends chat, file generation, file analysis, and approved project-edit prompts to Gemini using your encrypted API key. File searches and Windows/Spotify actions run locally. Only validated tool proposals reach Windows; ambiguous multiple actions and truncated output are rejected. Conversation memory is bounded, so an older reference may need to be supplied again.
 
 Anino puts on headphones when you launch Spotify and dances while the Spotify desktop app reports active playback to Windows. The dance has its own loop. The clock badge and idle behavior use your PC's local time.
 

@@ -3,11 +3,10 @@ import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileS
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { canOpenAssistantFile, findFiles, interpret, model, namedFileReference, renameRequest, saveGeneratedFile, type FileMatch, type Intent, type NamedFile, type SpotifyAction, type SpotifyContext, type Turn } from './assistant';
+import { canOpenAssistantFile, findFiles, interpret, namedFileReference, renameRequest, saveGeneratedFile, type FileMatch, type Intent, type NamedFile, type SpotifyAction, type SpotifyContext, type Turn } from './assistant';
 import { isWindowsFilename, renameLocalFile } from './file-rename';
-import { localOnlyRequest } from './ai-context';
 import { analyzeFile, inspectFile, checkFileSnapshot, type FileOperation } from './file-agent';
-import { chatCloud, cloudModels, isCloudModel, isCloudProvider, type AiRun, type AiSettingsView, type CloudConfig } from './cloud-ai';
+import { chatCloud, geminiDefaultModel, isCloudModel, type AiRun, type AiSettingsView, type CloudConfig } from './cloud-ai';
 import { applyProjectSource, isEditableFile, proposeSource, selectProjectSource, type FileScope, type ProjectEdit, type ProjectSource } from './project-ai';
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -498,8 +497,8 @@ let assistantPending = false;
 let spotifyConversation: (SpotifyContext & { pet: Pet; at: number }) | undefined;
 let projectProposal: { id: string; pet: Pet; source: ProjectSource; content: string; edit: ProjectEdit } | undefined;
 
-type StoredAi = Pick<AiSettingsView, 'enabled' | 'provider' | 'model'> & { secret: string };
-const defaultAi: StoredAi = { enabled: false, provider: 'gemini', model: cloudModels.gemini, secret: '' };
+type StoredAi = Pick<AiSettingsView, 'model'> & { secret: string };
+const defaultAi: StoredAi = { model: geminiDefaultModel, secret: '' };
 
 function aiSettingsPath() {
   return join(app.getPath('userData'), 'ai-settings.json');
@@ -508,15 +507,16 @@ function aiSettingsPath() {
 function readAiSettings(): StoredAi {
   try {
     const data = JSON.parse(readFileSync(aiSettingsPath(), 'utf8'));
-    if (isCloudProvider(data?.provider) && isCloudModel(data.model) && typeof data.secret === 'string') {
-      return { enabled: data.enabled === true, provider: data.provider, model: data.model, secret: data.secret };
+    if (isCloudModel(data?.model) && typeof data?.secret === 'string') {
+      if ('provider' in data && data.provider !== 'gemini') return defaultAi;
+      return { model: data.model, secret: data.secret };
     }
   } catch { /* First run or unreadable settings. */ }
   return defaultAi;
 }
 
 function aiSettingsView(settings = readAiSettings()): AiSettingsView {
-  return { enabled: settings.enabled, provider: settings.provider, model: settings.model, hasKey: Boolean(settings.secret), defaults: cloudModels };
+  return { model: settings.model, hasKey: Boolean(settings.secret), defaultModel: geminiDefaultModel };
 }
 
 function storedKey(settings: StoredAi) {
@@ -527,21 +527,22 @@ function storedKey(settings: StoredAi) {
 function readAiInput(input: unknown) {
   if (!input || typeof input !== 'object') throw new Error('Invalid AI settings.');
   const data = input as Record<string, unknown>;
-  if (!isCloudProvider(data.provider) || !isCloudModel(data.model) || typeof data.enabled !== 'boolean' ||
-      typeof data.key !== 'string' || data.key.length > 512 || /\s/.test(data.key.trim())) throw new Error('Invalid AI settings.');
-  return { provider: data.provider, model: data.model, enabled: data.enabled, key: data.key.trim() };
+  if (!isCloudModel(data.model) || typeof data.key !== 'string' || data.key.length > 512 || /\s/.test(data.key.trim())) {
+    throw new Error('Invalid AI settings.');
+  }
+  return { model: data.model, key: data.key.trim() };
 }
 
 function saveAiSettings(input: unknown, remove = false) {
-  const { provider, model, enabled, key } = readAiInput(input);
+  const { model, key } = readAiInput(input);
   const existing = readAiSettings();
-  let secret = provider === existing.provider ? existing.secret : '';
+  let secret = existing.secret;
   if (remove) secret = '';
   else if (key) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows credential encryption is unavailable.');
     secret = safeStorage.encryptString(key).toString('base64');
   }
-  const settings = { provider, model, enabled: enabled && Boolean(secret), secret };
+  const settings = { model, secret };
   const path = aiSettingsPath();
   writeFileSync(path + '.tmp', JSON.stringify(settings));
   renameSync(path + '.tmp', path);
@@ -550,10 +551,9 @@ function saveAiSettings(input: unknown, remove = false) {
 
 function configuredCloud(): CloudConfig | undefined {
   const settings = readAiSettings();
-  if (!settings.enabled) return;
   try {
     const key = storedKey(settings);
-    if (key) return { provider: settings.provider, model: settings.model, key };
+    if (key) return { model: settings.model, key };
   } catch { /* A Windows account change can make an old key unreadable. */ }
 }
 
@@ -607,7 +607,7 @@ function resolveAssistantFile(pet: Pet, operation: Pick<FileOperation, 'name' | 
   return { file: matches[0] };
 }
 
-async function performFileOperation(pet: Pet, operation: FileOperation, turns: Turn[], onRun?: (run: AiRun) => void) {
+async function performFileOperation(pet: Pet, operation: FileOperation, turns: Turn[], cloud: CloudConfig | undefined, onRun?: (run: AiRun) => void) {
   const resolved = resolveAssistantFile(pet, operation);
   if (!resolved.file) return { message: resolved.error };
   const target = resolved.file;
@@ -641,8 +641,9 @@ async function performFileOperation(pet: Pet, operation: FileOperation, turns: T
       onRun?.({ engine: 'windows' });
       return { message: 'Contents of “' + target.name + '”:\n\n' + (source.original || '(empty file)'), files: [card] };
     }
-    onRun?.({ engine: 'qwen' });
-    const answer = await analyzeFile(source, operation.request, model, turns);
+    if (!cloud) return { message: 'Add your Gemini API key in Settings → Ask Pet AI to analyze files.' };
+    onRun?.({ engine: 'gemini' });
+    const answer = await analyzeFile(source, operation.request, cloud, turns);
     if (pet !== currentPet()) return { message: 'Your active pet changed. Ask again.' };
     // Avoid presenting analysis of a snapshot that changed during generation.
     await checkFileSnapshot(snapshot);
@@ -652,7 +653,7 @@ async function performFileOperation(pet: Pet, operation: FileOperation, turns: T
     return { message: operation.action === 'delete'
       ? 'Windows couldn’t move “' + target.name + '” to the Recycle Bin. No deletion was confirmed.'
       : 'I couldn’t ' + operation.action + ' “' + target.name + '”. ' +
-        (detail.includes('file') || detail.includes('source') || detail.includes('Qwen') ? detail : 'Check that the file is still available.') };
+        (detail.includes('file') || detail.includes('source') || detail.includes('Gemini') ? detail : 'Check that the file is still available.') };
   }
 }
 
@@ -740,18 +741,16 @@ async function previewProjectEdit(pet: Pet, edit: ProjectEdit, cloud: CloudConfi
   if (!isWindowsFilename(outputName) || !isEditableFile(outputName)) return { message: 'Use a supported output filename without a folder path.' };
   if (newFile && existsSync(outputPath)) return { message: 'A file named “' + outputName + '” already exists in that folder. Choose another output filename.' };
   edit = { ...edit, ...(newFile ? { outputName } : {}) };
-  if (cloud) {
-    const approval = await dialog.showMessageBox(win, {
-      type: 'question', title: 'Review cloud sharing', message: 'Send this file to ' + cloud.provider + '?',
-      detail: source.path + '\n\nPet Pocket will send this file and your edit request to the selected provider. Choose local Qwen to keep the file on this PC.',
-      buttons: ['Use local Qwen', 'Send this file', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
-    });
-    if (approval.response === 2) return { message: 'Project edit canceled.' };
-    if (approval.response !== 1) cloud = undefined;
-  }
+  if (!cloud) return { message: 'Add your Gemini API key in Settings → Ask Pet AI to edit files.' };
+  const approval = await dialog.showMessageBox(win, {
+    type: 'question', title: 'Review Gemini sharing', message: 'Send this file to Gemini?',
+    detail: source.path + '\n\nPet Pocket will send this file and your edit request to Gemini.',
+    buttons: ['Send this file', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true,
+  });
+  if (approval.response !== 0) return { message: 'Project edit canceled.' };
   try {
-    const result = await proposeSource({ ...edit, file: name }, source, model, cloud);
-    onRun?.(result.fallback ? { engine: result.engine, fallback: result.fallback } : { engine: result.engine });
+    const result = await proposeSource({ ...edit, file: name }, source, cloud);
+    onRun?.({ engine: result.engine });
     if (!newFile && result.content === source.original) return { message: 'The proposed source matches the current file.' };
     const id = randomUUID();
     projectProposal = { id, pet, source, content: result.content, edit };
@@ -760,8 +759,8 @@ async function previewProjectEdit(pet: Pet, edit: ProjectEdit, cloud: CloudConfi
       id, path: outputPath, ...(newFile ? { sourcePath: source.path } : {}), before: source.original, after: result.content, test: edit.test,
     } };
   } catch {
-    onRun?.({ engine: 'qwen', ...(cloud ? { fallback: cloud.provider } : {}) });
-    return { message: 'I couldn’t prepare a complete edit with Qwen. Check that Ollama is running and try a smaller change.' };
+    onRun?.({ engine: 'gemini' });
+    return { message: 'I couldn’t prepare a complete edit with Gemini. Check your API key and try a smaller change.' };
   }
 }
 
@@ -844,7 +843,7 @@ async function askPet(input: unknown, scope: unknown, onRun?: (run: AiRun) => vo
     }
   }
   if (turns.at(-1)?.role !== 'user' || !turns.at(-1)?.content.trim()) return { message: 'Type a question or command first.' };
-  const cloud = turns.some(turn => turn.role === 'user' && localOnlyRequest(turn.content)) ? undefined : configuredCloud();
+  const cloud = configuredCloud();
   if (/^(?:please\s+)?apply\s+(?:it|the (?:edit|changes|change))[.!]?$/i.test(turns.at(-1)!.content.trim())) {
     if (!projectProposal || projectProposal.pet !== pet) return { message: 'There’s no edit preview to apply. Ask me what to change first.' };
     return approveProjectEdit(projectProposal.id, true);
@@ -872,7 +871,7 @@ async function askPet(input: unknown, scope: unknown, onRun?: (run: AiRun) => vo
       return { message: intent.message };
     }
     if (intent.type === 'window') return await controlDesktop(intent);
-    if (intent.type === 'file-operation') return await performFileOperation(pet, intent.operation, turns, onRun);
+    if (intent.type === 'file-operation') return await performFileOperation(pet, intent.operation, turns, cloud, onRun);
     if (intent.type === 'project-edit') return await previewProjectEdit(pet, intent.edit, cloud, onRun);
     if (intent.type === 'open-in-vscode') {
       const message = await openAssistantFileInVSCode(pet, intent);
@@ -1160,12 +1159,12 @@ else app.whenReady().then(() => {
     try {
       const data = readAiInput(input);
       const saved = readAiSettings();
-      const key = data.key || (saved.provider === data.provider ? storedKey(saved) : '');
-      if (!key) return 'Enter an API key first.';
+      const key = data.key || storedKey(saved);
+      if (!key) return 'Enter a Gemini API key first.';
       const reply = await chatCloud({ ...data, key }, 'Reply with OK.', 'Connection test.', [], 128);
-      return reply.content?.trim() ? 'Connection successful.' : 'The provider returned an empty reply. Check your model.';
+      return reply.content?.trim() ? 'Connection successful.' : 'Gemini returned an empty reply. Check your model.';
     } catch {
-      return 'Connection failed. Check the API key, model, network, and provider quota.';
+      return 'Connection failed. Check the Gemini API key, model, network, and quota.';
     }
   });
   ipcMain.handle('assistant-file', async (_event, index: unknown, action: unknown) => {

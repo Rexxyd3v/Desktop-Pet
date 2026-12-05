@@ -61,7 +61,7 @@ async function start(saved, weatherOverrides = {}, overrides = {}) {
     desktopAlert:input=>{windowsAlert=input;intervals.find(fn=>fn.name==='pollWindowsAlerts')();}};
 }
 
-test('Settings encrypts the selected provider key and cloud failure falls back in Ask', async t => {
+test('Settings encrypts the Gemini API key and handles failure cleanly in Ask', async t => {
   const saved = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
   let settings = '';
   let encrypted = '';
@@ -82,31 +82,27 @@ test('Settings encrypts the selected provider key and cloud failure falls back i
     },
   });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (url.startsWith('https://api.openai.com/')) {
-      attempted++;
-      assert.equal(options.headers.Authorization, 'Bearer ' + key);
-      return new Response('', { status: 401 });
-    }
-    assert.equal(url, 'http://127.0.0.1:11434/api/chat');
-    return Response.json({ message: { content: 'Local fallback answer.' }, done: true });
+    assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    attempted++;
+    assert.equal(options.headers.Authorization, 'Bearer ' + key);
+    return new Response('', { status: 401 });
   });
-  const input = { enabled: true, provider: 'openai', model: 'gpt-4.1-mini', key };
-  assert.equal(app.call('ai-settings').enabled, false);
+  const input = { model: 'gemini-3.8-flash', key };
+  assert.equal(app.call('ai-settings').hasKey, false);
   assert.equal(app.call('save-ai-settings', input).hasKey, true);
   assert.doesNotMatch(settings, new RegExp(key));
   assert.equal(app.call('ai-settings').secret, undefined);
   const reply = await app.call('ask-pet', [{ role: 'user', content: 'Explain arrays' }], 'all');
-  assert.equal(reply.message, 'Local fallback answer.');
-  assert.equal(reply.run.engine, 'qwen');
-  assert.equal(reply.run.fallback, 'openai');
+  assert.match(reply.message, /Gemini could not answer/);
+  assert.equal(reply.run.engine, 'gemini');
   const removed = app.call('save-ai-settings', { ...input, key: '' }, true);
   assert.equal(removed.hasKey, false);
-  assert.equal(removed.enabled, false);
-  await app.call('ask-pet', [{ role: 'user', content: 'Explain arrays' }], 'all');
+  const missingKeyReply = await app.call('ask-pet', [{ role: 'user', content: 'Explain arrays' }], 'all');
+  assert.match(missingKeyReply.message, /Add your Gemini API key/);
   assert.equal(attempted, 1);
 });
 
-test('Ask Pet uses cloud code to edit the last created file on disk after approval', async t => {
+test('Ask Pet uses Gemini code to edit the last created file on disk after approval', async t => {
   const folder = fs.mkdtempSync(path.join(__dirname, '..', '.pet-pocket-edit-'));
   const filename = path.join(folder, 'sort.c');
   t.after(() => {
@@ -116,7 +112,7 @@ test('Ask Pet uses cloud code to edit the last created file on disk after approv
   const oldCode = 'int count(void) { return 1; }\n';
   const newCode = 'int count(void) { return 2; }\n';
   const home = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
-  let approvedCloudShare = false;
+  let approvedShare = false;
   const app = await start(home, {}, {
     paths: { downloads: folder },
     modules: {
@@ -126,25 +122,25 @@ test('Ask Pet uses cloud code to edit the last created file on disk after approv
           showOpenDialog: () => assert.fail('A known file does not need a folder picker.'),
           showMessageBox: async (_window, options) => {
             assert.match(options.detail, /sort\.c/);
-            approvedCloudShare = true;
-            return { response: 1 };
+            approvedShare = true;
+            return { response: 0 };
           },
         },
       },
       'node:fs': {
         readFileSync: name => JSON.stringify(name.endsWith('ai-settings.json')
-          ? { enabled: true, provider: 'openai', model: 'gpt-4.1-mini', secret: 'Y2lwaGVydGV4dA==' }
+          ? { model: 'gemini-3.8-flash', secret: 'Y2lwaGVydGV4dA==' }
           : home),
       },
     },
   });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.match(url, /^https:\/\/api\.openai\.com/);
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com/);
     const body = JSON.parse(options.body);
     const name = body.tools[0].function.name;
     let args = { name: 'sort.c', content: oldCode };
     if (name === 'propose_source') {
-      assert.equal(approvedCloudShare, true);
+      assert.equal(approvedShare, true);
       const request = JSON.parse(body.messages.at(-1).content);
       assert.equal(request.filename, 'sort.c');
       assert.equal(request.source, oldCode);
@@ -155,7 +151,7 @@ test('Ask Pet uses cloud code to edit the last created file on disk after approv
   const ask = content => app.call('ask-pet', [{ role: 'user', content }], 'all');
   assert.match((await ask('Create sort.c in Downloads with a function that returns 1')).message, /Saved/);
   const preview = await ask('Change the contents of that file so the function returns 2');
-  assert.equal(preview.run.engine, 'openai');
+  assert.equal(preview.run.engine, 'gemini');
   assert.equal(preview.proposal.before, oldCode);
   assert.equal(preview.proposal.after, newCode);
   assert.equal(fs.readFileSync(filename, 'utf8'), oldCode);
@@ -227,15 +223,26 @@ test('Ask Pet converts a selected Python file to C and follows the new C file af
   const original = 'print("Hello")\n', converted = '#include <stdio.h>\nint main(void) { puts("Hello"); return 0; }\n';
   fs.writeFileSync(python, original);
   t.after(() => { for (const file of [python, c]) if (fs.existsSync(file)) fs.unlinkSync(file); fs.rmdirSync(folder); });
-  const app = await start({ pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' }, {}, {
+  const home = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
+  const app = await start(home, {}, {
     paths: { downloads: folder },
-    modules: { 'node:fs': { readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync } },
+    modules: {
+      electron: {
+        safeStorage: { isEncryptionAvailable: () => true, decryptString: () => 'fixture-key' },
+        dialog: { showMessageBox: async () => ({ response: 0 }) },
+      },
+      'node:fs': {
+        readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync,
+        readFileSync: name => JSON.stringify(name.endsWith('ai-settings.json')
+          ? { model: 'gemini-3.8-flash', secret: 'Y2lwaGVydGV4dA==' } : home),
+      },
+    },
   });
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.match(url, /^http:\/\/127\.0\.0\.1/);
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com/);
     const body = JSON.parse(options.body), prompt = JSON.parse(body.messages.at(-1).content);
     assert.equal(prompt.filename, 'hello.py'); assert.equal(prompt.outputFilename, 'hello.c');
-    return Response.json({ message: { tool_calls: [{ function: { name: 'propose_source', arguments: { content: converted } } }] } });
+    return Response.json({ choices: [{ message: { tool_calls: [{ function: { name: 'propose_source', arguments: { content: converted } } }] } }] });
   });
   const ask = content => app.call('ask-pet', [{ role: 'user', content }], 'all');
   await ask('Read hello.py in Downloads');
@@ -316,9 +323,10 @@ test('Ask Pet opens its last generated file in VS Code and keeps the file card a
   const saves = [];
   let rejectLaunch = false;
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
-    message: { tool_calls: [{ function: { name: 'create_file', arguments: { name: file.name, content: 'int x;' } } }] },
+    choices: [{ message: { tool_calls: [{ function: { name: 'create_file', arguments: { name: file.name, content: 'int x;' } } }] } }],
   }));
-  const app = await start({ pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' }, {}, {
+  const home = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
+  const app = await start(home, {}, {
     modules: {
       './file-agent': { ...require('../dist/file-agent'), inspectFile: async path => ({ path }) },
       './assistant': {
@@ -336,8 +344,11 @@ test('Ask Pet opens its last generated file in VS Code and keeps the file card a
         existsSync: target => [documents, folder, file.path].includes(path.normalize(target)),
         readdirSync: target => [{ name: path.normalize(target) === documents ? otherName : file.name, isFile: () => true }],
         statSync: target => [file.path, otherFile, downloadFile].includes(target) ? { isFile: () => true } : undefined,
+        readFileSync: name => JSON.stringify(name.endsWith('ai-settings.json')
+          ? { model: 'gemini-3.8-flash', secret: 'Y2lwaGVydGV4dA==' } : home),
       },
       electron: {
+        safeStorage: { isEncryptionAvailable: () => true, decryptString: () => 'fixture-key' },
         shell: { openExternal: async url => {
           if (rejectLaunch) throw new Error('No Windows handler');
           launches.push(url);
@@ -381,29 +392,38 @@ test('Ask Pet creates, reads, reviews, opens, patches and recycles one grounded 
     fs.rmdirSync(folder);
   });
   const opened = [], trashed = [];
-  const app = await start({ pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' }, {}, {
+  const home = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
+  const app = await start(home, {}, {
     paths: { documents: folder, downloads: folder, desktop: folder },
     modules: {
-      'node:fs': { readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync },
-      electron: { shell: {
-        openExternal: async url => opened.push(url),
-        trashItem: async filename => { trashed.push(filename); fs.renameSync(filename, recycled); },
-      } },
+      'node:fs': {
+        readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync,
+        readFileSync: name => JSON.stringify(name.endsWith('ai-settings.json')
+          ? { model: 'gemini-3.8-flash', secret: 'Y2lwaGVydGV4dA==' } : home),
+      },
+      electron: {
+        safeStorage: { isEncryptionAvailable: () => true, decryptString: () => 'fixture-key' },
+        dialog: { showMessageBox: async () => ({ response: 0 }) },
+        shell: {
+          openExternal: async url => opened.push(url),
+          trashItem: async filename => { trashed.push(filename); fs.renameSync(filename, recycled); },
+        },
+      },
     },
   });
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.match(url, /^http:\/\/127\.0\.0\.1/);
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com/);
     const body = JSON.parse(options.body);
-    if (body.tools?.[0].function.name === 'create_file') return Response.json({ message: { tool_calls: [{ function: {
+    if (body.tools?.[0].function.name === 'create_file') return Response.json({ choices: [{ message: { tool_calls: [{ function: {
       name: 'create_file', arguments: { name: 'counter.js', content: 'export const count = 1;\n' },
-    } }] } });
+    } }] } }] });
     const prompt = JSON.parse(body.messages.at(-1).content);
     assert.equal(prompt.source, 'export const count = 1;\n');
-    if (body.tools) return Response.json({ message: { tool_calls: [{ function: {
+    if (body.tools) return Response.json({ choices: [{ message: { tool_calls: [{ function: {
       name: 'propose_patch', arguments: { replacements: [{ oldText: 'count = 1', newText: 'count = 2' }] },
-    } }] } });
+    } }] } }] });
     assert.equal(body.tools, undefined);
-    return Response.json({ message: { content: 'This file exports count with the value 1.' } });
+    return Response.json({ choices: [{ message: { content: 'This file exports count with the value 1.' } }] });
   });
   const ask = content => app.call('ask-pet', [{ role: 'user', content }], 'all');
   assert.match((await ask('Create counter.js with an exported count')).message, /Saved/);
@@ -485,13 +505,21 @@ test('file analysis is rejected when the file changes during generation', async 
   const target = path.join(folder, 'notes.txt');
   fs.writeFileSync(target, 'Original');
   t.after(() => { fs.unlinkSync(target); fs.rmdirSync(folder); });
-  const app = await start({ pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' }, {}, {
+  const home = { pets: { cat: fresh(Date.now(), 'cat', 'Mochi') }, active: 'cat' };
+  const app = await start(home, {}, {
     paths: { documents: folder },
-    modules: { 'node:fs': { readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync } },
+    modules: {
+      electron: { safeStorage: { isEncryptionAvailable: () => true, decryptString: () => 'fixture-key' } },
+      'node:fs': {
+        readdirSync: fs.readdirSync, statSync: fs.statSync, existsSync: fs.existsSync,
+        readFileSync: name => JSON.stringify(name.endsWith('ai-settings.json')
+          ? { model: 'gemini-3.8-flash', secret: 'Y2lwaGVydGV4dA==' } : home),
+      },
+    },
   });
   t.mock.method(globalThis, 'fetch', async () => {
     fs.writeFileSync(target, 'Changed during review');
-    return Response.json({ message: { content: 'An outdated analysis.' } });
+    return Response.json({ choices: [{ message: { content: 'An outdated analysis.' } }] });
   });
   const result = await app.call('ask-pet', [{ role: 'user', content: 'Review notes.txt in Documents' }], 'all');
   assert.doesNotMatch(result.message, /outdated analysis/);

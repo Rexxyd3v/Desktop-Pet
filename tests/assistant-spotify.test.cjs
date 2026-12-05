@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const { interpret } = require('../dist/assistant');
 
 const pet = { name: 'Anino', food: 80, energy: 80, bond: 10, asleep: false };
+const cloud = { model: 'gemini-3.8-flash', key: 'fixture-key' };
 const ask = (content, spotify) =>
-  interpret([{ role: 'user', content }], pet, 'Downloads', undefined, spotify);
+  interpret([{ role: 'user', content }], pet, 'Downloads', undefined, spotify, { cloud });
 
 test('Spotify searches accept follow-ups with and without a play request', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
@@ -42,7 +43,7 @@ test('play, pause, stop, and spacebar commands route directly to Spotify', async
 
 test('Spotify context preserves explicit local file searches', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
-    message: { tool_calls: [{ function: { name: 'find_files', arguments: { name: 'report', extension: 'pdf', date: 'any' } } }] },
+    choices: [{ message: { tool_calls: [{ function: { name: 'find_files', arguments: { name: 'report', extension: 'pdf', date: 'any' } } }] } }],
   }));
   for (const [command, spotify] of [
     ['now search for report.pdf', {}],
@@ -58,15 +59,15 @@ test('Spotify context preserves explicit local file searches', async t => {
   assert.equal(fetch.mock.callCount(), 2);
 });
 
-test('Ollama receives prior messages with their conversation roles', async t => {
+test('Gemini receives prior messages with their conversation roles', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () =>
-    Response.json({ message: { content: 'A brief follow-up.' } }));
+    Response.json({ choices: [{ message: { content: 'A brief follow-up.' } }] }));
   const turns = [
     { role: 'user', content: 'What is a circuit?' },
     { role: 'assistant', content: 'A path for electric current.' },
     { role: 'user', content: 'How does it work?' },
   ];
-  await interpret(turns, pet, 'Downloads');
+  await interpret(turns, pet, 'Downloads', undefined, undefined, { cloud });
   const request = JSON.parse(fetch.mock.calls[0].arguments[1].body);
   assert.deepEqual(request.messages.slice(1), turns);
   assert.equal(request.tools, undefined);

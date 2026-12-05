@@ -6,10 +6,11 @@ const { join } = require('node:path');
 const { interpret, saveGeneratedFile, renameRequest } = require('../dist/assistant');
 
 const pet = { name: 'Anino', food: 80, energy: 80, bond: 10, asleep: false };
+const cloud = { model: 'gemini-3.8-flash', key: 'fixture-key' };
 const ask = (content, previous = []) =>
-  interpret([...previous, { role: 'user', content }], pet, 'Downloads');
+  interpret([...previous, { role: 'user', content }], pet, 'Downloads', undefined, undefined, { cloud });
 const toolReply = (name, content) => Response.json({
-  message: { tool_calls: [{ function: { name: 'create_file', arguments: { name, content } } }] },
+  choices: [{ message: { tool_calls: [{ function: { name: 'create_file', arguments: { name, content } } }] } }],
 });
 
 test('extension and filename corrections resolve to explicit rename destinations', () => {
@@ -85,9 +86,9 @@ test('a C filename routes to file creation even without the word file', async t 
   assert.match(options.messages[0].content, /omit code comments/);
 });
 
-test('creating a named empty file in Downloads does not require Ollama', async t => {
+test('creating a named empty file in Downloads does not require Gemini', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
-    assert.fail('Blank file creation should not call Ollama');
+    assert.fail('Blank file creation should not call Gemini');
   });
   assert.deepEqual(await ask('can you create a indexsort.c in my download folder'), {
     type: 'create-file', file: { name: 'indexsort.c', content: '' }, destination: 'downloads',
@@ -96,7 +97,7 @@ test('creating a named empty file in Downloads does not require Ollama', async t
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test('requested source contents still go to Qwen and retain the Downloads destination', async t => {
+test('requested source contents still go to Gemini and retain the Downloads destination', async t => {
   const content = 'int index_sort(void) { return 0; }\n';
   const fetch = t.mock.method(globalThis, 'fetch', async () => toolReply('Downloads\\indexsort.c', content));
   const intent = await ask('Okay, now can you create indexsort.c in Downloads with a C function that sorts an array of indices by their values, then open it in VS Code?');
